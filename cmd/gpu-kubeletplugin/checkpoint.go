@@ -1,5 +1,5 @@
 /*
- * Copyright 2023 The Kubernetes Authors.
+ * Copyright The Kubernetes Authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+
 /*
 Copyright (c) Advanced Micro Devices, Inc. All rights reserved.
 
@@ -32,81 +33,91 @@ limitations under the License.
 package main
 
 import (
-	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
-	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager/checksum"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/serializer"
+	"k8s.io/apimachinery/pkg/runtime/serializer/json"
+	"k8s.io/utils/ptr"
+
+	checkpointapi "github.com/ROCm/k8s-gpu-dra-driver/internal/api/checkpoint"
+	checkpointinstall "github.com/ROCm/k8s-gpu-dra-driver/internal/api/checkpoint/install"
+	checkpointv1 "github.com/ROCm/k8s-gpu-dra-driver/internal/api/checkpoint/v1"
 )
 
-type Checkpoint struct {
-	Checksum checksum.Checksum `json:"checksum"`
-	V1       *CheckpointV1     `json:"v1,omitempty"`
+// checkpointSerializer returns a decoder that reads any supported checkpoint
+// version into the internal type and an encoder that writes v1.
+func checkpointSerializer() (runtime.Decoder, runtime.Encoder) {
+	scheme := checkpointinstall.NewScheme()
+	// Checkpoints are only read and written by the driver, so strict decoding
+	// would catch little; performance is the better trade-off.
+	serializerJSON := json.NewSerializerWithOptions(json.DefaultMetaFactory, scheme, scheme,
+		json.SerializerOptions{Pretty: true, Strict: false})
+	codecs := serializer.NewCodecFactory(scheme)
+	return codecs.UniversalDecoder(checkpointapi.SchemeGroupVersion),
+		codecs.EncoderForVersion(serializerJSON, checkpointv1.SchemeGroupVersion)
 }
 
-// CheckpointV1 is the persisted driver state.
-//
-// Every field must stay `omitempty`. VerifyChecksum re-marshals the decoded
-// struct rather than hashing the bytes on disk, so a binary that does not know a
-// field drops it and would compute a different checksum. With omitempty the JSON
-// is byte-identical whenever the field is unset, which is what lets a driver
-// predating these partition fields keep reading checkpoints written by this one.
-type CheckpointV1 struct {
-	PreparedClaims   PreparedClaims      `json:"preparedClaims,omitempty"`
-	ActiveMemoryMode string              `json:"activeMemoryMode,omitempty"`
-	GPUComputeModes  map[int]string      `json:"gpuComputeModes,omitempty"`
-	MemoryReload     *MemoryReloadMarker `json:"memoryReload,omitempty"`
-
-	// AssignedSlots records which partition slot each allocation share holds,
-	// keyed gpuIndex -> shareKey -> slot. Persisted at reservation time so a
-	// restart mid-Prepare (notably during an async memory reload) recovers the
-	// reservation and its slot rather than losing them.
-	AssignedSlots map[int]map[string]int `json:"assignedSlots,omitempty"`
-}
-
-// MemoryReloadMarker records that a KMM-managed driver reload has been triggered
-// for a memory partition change and is still converging. It persists across
-// driver restarts so that a restart mid-reload resumes in the "poll for
-// convergence" state instead of re-triggering the reload.
-type MemoryReloadMarker struct {
-	// Mode is the target memory partition mode (e.g. "nps4") being applied.
-	Mode string `json:"mode"`
-	// TriggeredAtUnix is the Unix timestamp (seconds) when the reload was
-	// triggered, used to enforce a convergence deadline.
-	TriggeredAtUnix int64 `json:"triggeredAtUnix"`
-}
-
-func newCheckpoint() *Checkpoint {
-	pc := &Checkpoint{
-		Checksum: 0,
-		V1: &CheckpointV1{
-			PreparedClaims: make(PreparedClaims),
-		},
+// readCheckpoint returns the Checkpoint at path. A missing file is an empty
+// Checkpoint.
+func readCheckpoint(path string, decoder runtime.Decoder) (*checkpointapi.Checkpoint, error) {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
 	}
-	return pc
+	checkpoint := new(checkpointapi.Checkpoint)
+	if data != nil {
+		_, _, err = decoder.Decode(data, ptr.To(checkpointapi.SchemeGroupVersion.WithKind("Checkpoint")), checkpoint)
+		if err != nil {
+			return nil, fmt.Errorf("decode checkpoint %s: %w", path, err)
+		}
+	}
+	return checkpoint, nil
 }
 
-func (cp *Checkpoint) MarshalCheckpoint() ([]byte, error) {
-	cp.Checksum = 0
-	out, err := json.Marshal(*cp)
+// writeCheckpoint atomically replaces the file at path with checkpoint: it
+// writes a temp file in the same directory, syncs it and renames it over path.
+func writeCheckpoint(path string, encoder runtime.Encoder, checkpoint *checkpointapi.Checkpoint) (err error) {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "tmp-checkpoint-*")
+	if err != nil {
+		return fmt.Errorf("create temp file in %s: %w", dir, err)
+	}
+	defer func() {
+		if err1 := tmp.Close(); err1 != nil && !errors.Is(err1, fs.ErrClosed) && err == nil {
+			err = fmt.Errorf("close temp file: %w", err1)
+		}
+		if err != nil {
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+	if err := encoder.Encode(checkpoint, tmp); err != nil {
+		return fmt.Errorf("encode to temp file %s: %w", tmp.Name(), err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return fmt.Errorf("sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp file: %w", err)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return fmt.Errorf("rename %s to %s: %w", tmp.Name(), path, err)
+	}
+	return nil
+}
+
+func (s *DeviceState) getCheckpoint() (*CheckpointState, error) {
+	checkpoint, err := readCheckpoint(s.checkpointPath, s.checkpointDecoder)
 	if err != nil {
 		return nil, err
 	}
-	cp.Checksum = checksum.New(out)
-	return json.Marshal(*cp)
+	return checkpointStateFromAPI(checkpoint), nil
 }
 
-func (cp *Checkpoint) UnmarshalCheckpoint(data []byte) error {
-	return json.Unmarshal(data, cp)
-}
-
-func (cp *Checkpoint) VerifyChecksum() error {
-	ck := cp.Checksum
-	cp.Checksum = 0
-	defer func() {
-		cp.Checksum = ck
-	}()
-	out, err := json.Marshal(*cp)
-	if err != nil {
-		return err
-	}
-	return ck.Verify(out)
+func (s *DeviceState) putCheckpoint(state *CheckpointState) error {
+	return writeCheckpoint(s.checkpointPath, s.checkpointEncoder, checkpointStateToAPI(state))
 }
