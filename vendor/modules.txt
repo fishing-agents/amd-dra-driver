@@ -17,7 +17,7 @@ github.com/davecgh/go-spew/spew
 ## explicit; go 1.13
 github.com/emicklei/go-restful/v3
 github.com/emicklei/go-restful/v3/log
-# github.com/fishing-agents/dra-lib v0.0.0-20261201014942-4d9b0c9b075a
+# github.com/fishing-agents/dra-lib v0.0.0-20261201015015-ed154a8a5c49
 ## explicit; go 1.25.0
 github.com/fishing-agents/dra-lib/api/checkpoint
 github.com/fishing-agents/dra-lib/api/checkpoint/install

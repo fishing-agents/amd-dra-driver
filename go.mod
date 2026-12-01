@@ -3,7 +3,7 @@ module github.com/ROCm/k8s-gpu-dra-driver
 go 1.27.2
 
 require (
-	github.com/fishing-agents/dra-lib v0.0.0-20261201014942-4d9b0c9b075a
+	github.com/fishing-agents/dra-lib v0.0.0-20261201015015-ed154a8a5c49
 	github.com/golang/glog v1.2.5
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
