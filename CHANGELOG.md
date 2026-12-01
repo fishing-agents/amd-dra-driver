@@ -6,7 +6,7 @@ Changes of this repository on top of [ROCm/k8s-gpu-dra-driver](https://github.co
 
 ### Changed
 
-- The kubelet plugin writes its checkpoint as a versioned `checkpoint.internal.amd.project-hami.io/v1` `Checkpoint` object, replaced atomically on every write, and no longer depends on `k8s.io/kubernetes`. A checkpoint in the old format is migrated on startup.
+- The kubelet plugin writes its checkpoint as a versioned `checkpoint.internal.project-hami.io/v1` `Checkpoint` object (shared with the other HAMi DRA drivers, from `github.com/fishing-agents/dra-lib`), replaced atomically on every write, and no longer depends on `k8s.io/kubernetes`. A checkpoint in the old format is migrated on startup.
 
 ### Deprecated
 

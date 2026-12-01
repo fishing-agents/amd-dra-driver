@@ -102,9 +102,7 @@ type DeviceState struct {
 	sync.Mutex
 	cdi                  *CDIHandler
 	allocatable          AllocatableDevices
-	checkpointPath       string
-	checkpointDecoder    runtime.Decoder
-	checkpointEncoder    runtime.Encoder
+	checkpoints          checkpointStore
 	vfioManager          *VfioPciManager
 	claimVfioConversions map[string]*AmdGpuInfo
 	partitionState       *PartitionState
@@ -144,10 +142,9 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		return nil, fmt.Errorf("unable to create CDI spec file for common edits: %v", err)
 	}
 
-	checkpointPath := filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile)
-	checkpointDecoder, checkpointEncoder := checkpointSerializer()
-	if err := migrateLegacyCheckpoint(checkpointPath, checkpointEncoder); err != nil {
-		return nil, fmt.Errorf("unable to migrate legacy checkpoint: %w", err)
+	checkpoints, err := newCheckpointStore(config.DriverPluginPath())
+	if err != nil {
+		return nil, err
 	}
 
 	var vfioMgr *VfioPciManager
@@ -169,9 +166,7 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		cdi:                cdi,
 		allocatable:        allocatable,
 		vfioManager:        vfioMgr,
-		checkpointPath:     checkpointPath,
-		checkpointDecoder:  checkpointDecoder,
-		checkpointEncoder:  checkpointEncoder,
+		checkpoints:        checkpoints,
 		syntheticPartition: autoPartition,
 		nodeName:           config.flags.nodeName,
 		gpuSharing:         featuregates.Enabled(featuregates.GPUSharing),
@@ -193,25 +188,26 @@ func NewDeviceState(config *Config) (*DeviceState, error) {
 		state.partitionState = NewPartitionState(gpuPCIAddresses, partitionableGPUs, allocatable, kmmEnabled, recoverer)
 	}
 
-	_, err = os.Stat(checkpointPath)
+	_, err = os.Stat(filepath.Join(config.DriverPluginPath(), DriverPluginCheckpointFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("unable to stat checkpoint: %v", err)
 	}
 
 	if err == nil {
-		// Recover partition state from checkpoint if synthetic-partition is enabled
+		// Read even without auto-partition so a legacy checkpoint is migrated
+		// and a corrupt one is reported at startup.
+		checkpoint, err := state.getCheckpoint()
+		if err != nil {
+			return nil, fmt.Errorf("unable to read checkpoint: %w", err)
+		}
 		if autoPartition && state.partitionState != nil {
-			if checkpoint, err := state.getCheckpoint(); err != nil {
-				klog.Warningf("Failed to read checkpoint for partition state recovery: %v", err)
-			} else {
-				state.partitionState.RecoverFromCheckpoint(
-					checkpoint.ActiveMemoryMode,
-					checkpoint.GPUComputeModes,
-					checkpoint.MemoryReload,
-					checkpoint.PreparedClaims,
-					checkpoint.AssignedSlots,
-				)
-			}
+			state.partitionState.RecoverFromCheckpoint(
+				checkpoint.ActiveMemoryMode,
+				checkpoint.GPUComputeModes,
+				checkpoint.MemoryReload,
+				checkpoint.PreparedClaims,
+				checkpoint.AssignedSlots,
+			)
 		}
 		return state, nil
 	}

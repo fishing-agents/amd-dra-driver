@@ -35,6 +35,7 @@ package main
 import (
 	"cmp"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 
@@ -44,8 +45,38 @@ import (
 	"k8s.io/utils/ptr"
 	cdiapi "tags.cncf.io/container-device-interface/pkg/cdi"
 
-	checkpointapi "github.com/ROCm/k8s-gpu-dra-driver/internal/api/checkpoint"
+	checkpointapi "github.com/fishing-agents/dra-lib/api/checkpoint"
+	"github.com/fishing-agents/dra-lib/checkpoint"
+
+	"github.com/ROCm/k8s-gpu-dra-driver/pkg/consts"
 )
+
+// checkpointGroup is the API group of the checkpoint shared by the HAMi DRA drivers.
+const checkpointGroup = "checkpoint.internal.project-hami.io"
+
+type checkpointStore interface {
+	Read() (*checkpointapi.Checkpoint, error)
+	Write(*checkpointapi.Checkpoint) error
+}
+
+// newCheckpointStore opens the driver checkpoint in dir. A legacy kubelet
+// checkpointmanager file is migrated on first read; HAMi 2.13 drops that.
+func newCheckpointStore(dir string) (*checkpoint.Store, error) {
+	return checkpoint.NewStore(filepath.Join(dir, DriverPluginCheckpointFile),
+		checkpoint.Options{Group: checkpointGroup, DriverName: consts.DriverName})
+}
+
+func (s *DeviceState) getCheckpoint() (*CheckpointState, error) {
+	cp, err := s.checkpoints.Read()
+	if err != nil {
+		return nil, err
+	}
+	return checkpointStateFromAPI(cp), nil
+}
+
+func (s *DeviceState) putCheckpoint(state *CheckpointState) error {
+	return s.checkpoints.Write(checkpointStateToAPI(state))
+}
 
 // CheckpointState is the driver state persisted in the checkpoint, in the
 // form the driver works with.

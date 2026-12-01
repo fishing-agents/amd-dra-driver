@@ -3,6 +3,7 @@ module github.com/ROCm/k8s-gpu-dra-driver
 go 1.27.2
 
 require (
+	github.com/fishing-agents/dra-lib v0.0.0-20261201014942-4d9b0c9b075a
 	github.com/golang/glog v1.2.5
 	github.com/spf13/pflag v1.1.0
 	github.com/stretchr/testify v1.12.1
@@ -47,7 +48,6 @@ require (
 	github.com/go-openapi/swag/typeutils v0.27.1 // indirect
 	github.com/go-openapi/swag/yamlutils v0.27.1 // indirect
 	github.com/google/gnostic-models v0.7.0 // indirect
-	github.com/google/go-cmp v0.7.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
